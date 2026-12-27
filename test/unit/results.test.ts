@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountExpirations, localDate, parseDate } from "../../src/awardwallet/format.js";
+import { accountExpirations, localDate, parseDate, summarizeAccount } from "../../src/awardwallet/format.js";
 import { redactValues } from "../../src/secure-input.js";
 import { daysUntil } from "../../src/tools/account-tools.js";
 import { fitResult } from "../../src/tools/results.js";
@@ -76,6 +76,30 @@ describe("accountExpirations", () => {
       { date: "2026-12-01", what: "points/miles", amount: "10,000" },
       { date: "2027-02-28", what: "elite status (Gold)" },
     ]);
+  });
+});
+
+describe("summarizeAccount", () => {
+  it("handles non-string values returned by the Account Access API", () => {
+    const account = JSON.parse(JSON.stringify({
+      accountId: 1, code: "example", displayName: "Example", kind: "Hotels", login: 123456, balance: "100", balanceRaw: 100, owner: "Example", errorCode: 1,
+      expirationDate: "2027-01-31",
+      properties: [
+        { name: "Expiring balance", value: 0, kind: 6 },
+        { name: "Flag", value: false },
+        { name: "Unexpected value", value: { unexpected: true } },
+      ],
+    }));
+    const holder = { type: "connectedUser" as const, id: 1, name: "Example" };
+    expect(summarizeAccount(account, holder)).toMatchObject({
+      accountNumber: "123456",
+      expiringBalance: "0",
+      expirations: [{ date: "2027-01-31", what: "points/miles", amount: "0" }],
+    });
+    account.properties.push({ name: "Account number", value: 42, kind: 1 });
+    expect(summarizeAccount(account, holder).accountNumber).toBe("42");
+    account.properties[3].value = "00042";
+    expect(summarizeAccount(account, holder).accountNumber).toBe("00042");
   });
 });
 
