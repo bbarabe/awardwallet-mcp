@@ -126,6 +126,8 @@ Credentials are resolved in this order:
 
 ### Connect from the command line
 
+For remote, headless Linux deployments using an HTTP bridge such as Supergateway, see the [headless Linux deployment guide](docs/headless-linux-deployment.md). It covers network binding, authentication, read-only mode, systemd hardening and MCP-level readiness checks.
+
 In the commands below, replace `/absolute/path/to/awardwallet-mcp` with the folder you cloned.
 
 **Claude Code:**
