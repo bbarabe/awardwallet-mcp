@@ -57,8 +57,11 @@ export interface Holder {
   name: string;
 }
 
-const present = (value: string | null | undefined): string | undefined =>
-  value && value !== "n/a" && value.trim() !== "" ? value : undefined;
+// Account Access can return numeric or boolean values for nominally string fields.
+const present = (value: unknown): string | undefined => {
+  const s = typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : undefined;
+  return s && s !== "n/a" && s.trim() !== "" ? s : undefined;
+};
 
 /** YYYY-MM-DD of `date` in the local time zone (the user's "today", not UTC's). */
 export function localDate(date = new Date()): string {
