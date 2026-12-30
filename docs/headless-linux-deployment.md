@@ -41,45 +41,107 @@ Do not run this command as a standalone long-lived system service unless another
 
 ## Expose stdio over HTTP when needed
 
-If a remote MCP client needs HTTP transport, use a maintained bridge such as Supergateway. Install and pin the bridge version according to its own documentation, then configure it to launch the AwardWallet MCP stdio command and provide Streamable HTTP transport.
+If a remote MCP client needs HTTP transport, use a maintained bridge such as [Supergateway](https://github.com/supercorp-ai/supergateway/tree/v4.2.0). For the following example, use **Supergateway 4.2.0 or later** (4.1.0 does not have the two safety flags used here). Pin and review the bridge version. By default, Supergateway listens on all interfaces without client authentication; explicitly set `--host 127.0.0.1` and `--apiKeyFile <file>`. `--baseUrl` is not a bind address.
 
-The exact bridge flags depend on the pinned bridge version. At minimum, verify all of the following before deployment:
+### Test an authenticated Streamable HTTP connection with demo data
 
-1. The bridge launches the expected Node.js executable and built MCP entry point.
-2. The HTTP listener binds to 127.0.0.1 when it is intended to be reached only through a local reverse proxy or private tunnel.
-3. HTTP clients must authenticate. Use the bridge's supported API-key or authentication-file option; do not put the key in a public URL.
-4. The transport mode selected by the bridge matches the remote MCP client's supported transport.
-5. A remote client can complete an authenticated MCP initialization and tool-list request.
+The example was tested on Linux with AwardWallet MCP 0.2.0 (commit `2b32aac`), Node.js 24.24.0, npm 11.21.3 and Supergateway 4.2.0. It uses a stateful session so the client retains the MCP session ID between requests. `AW_MOCK_MODE=true` serves synthetic data and makes no requests to AwardWallet. No AwardWallet API credential is needed.
 
-Do not assume that a running systemd process means MCP is ready. Verify readiness with an authenticated MCP request through the actual HTTP endpoint. A generic TCP check or HTTP 200 response alone may not prove the MCP protocol is usable.
+First build the application as above. Install the pinned bridge separately, as your unprivileged service user. Adjust the paths to your installation:
+
+```sh
+export AW_DIR=/opt/awardwallet-mcp
+export GATEWAY_DIR="$HOME/.local/share/awardwallet-gateway"
+npm install --prefix "$GATEWAY_DIR" --save-exact supergateway@4.2.0
+```
+
+Run the following in Bash (requires curl, openssl, jq and ss from iproute2). Use a free loopback port; this test uses 18000. It generates a temporary bridge-only key, gives curl a private header configuration file rather than passing the key on the command line, and removes the test files on exit.
+
+```bash
+set -euo pipefail
+umask 077
+test_dir=$(mktemp -d)
+gateway_pid=
+cleanup() {
+  if [ -n "$gateway_pid" ]; then
+    kill "$gateway_pid" 2>/dev/null || true
+    wait "$gateway_pid" 2>/dev/null || true
+  fi
+  rm -rf "$test_dir"
+}
+trap cleanup EXIT
+openssl rand -hex 32 > "$test_dir/bridge.key"
+printf 'header = "Authorization: Bearer %s"\n' "$(cat "$test_dir/bridge.key")" > "$test_dir/curl.conf"
+
+# Isolate the demo from your real credential environment and home directory.
+env -i PATH="$PATH" HOME="$test_dir" AW_MOCK_MODE=true AW_READ_ONLY=true \
+  "$GATEWAY_DIR/node_modules/.bin/supergateway" \
+  --stdio "node \"$AW_DIR/dist/awardwallet-mcp.mjs\"" \
+  --outputTransport streamableHttp --stateful \
+  --host 127.0.0.1 --port 18000 --apiKeyFile "$test_dir/bridge.key" \
+  > "$test_dir/gateway.log" 2>&1 &
+gateway_pid=$!
+endpoint=http://127.0.0.1:18000/mcp
+common=(-sS --noproxy 127.0.0.1 --max-time 10
+        -H 'Content-Type: application/json'
+        -H 'Accept: application/json, text/event-stream')
+init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"headless-doc-test","version":"1.0.0"}}}'
+
+# Wait for the listener. Confirm it rejects an unauthenticated MCP request.
+status=000
+for _ in {1..40}; do
+  kill -0 "$gateway_pid"
+  status=$(curl "${common[@]}" -o /dev/null -w '%{http_code}' \
+    -d "$init" "$endpoint" 2>/dev/null) || status=000
+  [ "$status" = 401 ] && break
+  sleep 0.25
+done
+test "$status" = 401
+echo "Unauthenticated initialize: HTTP $status"
+ss -ltn 'sport = :18000'   # Only 127.0.0.1:18000 should be listening.
+
+# Initialize with the bridge key and capture the returned MCP session ID.
+status=$(curl "${common[@]}" --config "$test_dir/curl.conf" \
+  -D "$test_dir/init.headers" -o "$test_dir/init.body" -w '%{http_code}' \
+  -d "$init" "$endpoint")
+test "$status" = 200
+echo "Authenticated initialize: HTTP $status"
+session_id=$(awk 'tolower($1)=="mcp-session-id:" {sub(/\r$/, "", $2); print $2}' "$test_dir/init.headers")
+test -n "$session_id"
+sed -n 's/^data: //p' "$test_dir/init.body" | jq -c '.result.serverInfo'
+
+# Acknowledge initialization, then request the MCP tool list in that session.
+session=(-H "Mcp-Session-Id: $session_id" -H 'MCP-Protocol-Version: 2025-03-26')
+status=$(curl "${common[@]}" --config "$test_dir/curl.conf" "${session[@]}" \
+  -o /dev/null -w '%{http_code}' \
+  -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' "$endpoint")
+test "$status" = 202
+status=$(curl "${common[@]}" --config "$test_dir/curl.conf" "${session[@]}" \
+  -o "$test_dir/tools.body" -w '%{http_code}' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' "$endpoint")
+test "$status" = 200
+echo "Authenticated tools/list: HTTP $status"
+sed -n 's/^data: //p' "$test_dir/tools.body" | jq -r '.result.tools | "Tool count: \(length)", .[].name'
+sed -n 's/^data: //p' "$test_dir/tools.body" | jq -e '.result.tools | any(.name=="list_loyalty_accounts")' >/dev/null
+
+# End the session. The EXIT trap stops the temporary gateway.
+curl "${common[@]}" --config "$test_dir/curl.conf" "${session[@]}" \
+  -X DELETE -o /dev/null "$endpoint"
+```
+
+In the test, the listener was `127.0.0.1:18000`, initialization without authentication returned HTTP 401, authenticated initialization returned HTTP 200 and an `Mcp-Session-Id`, the initialized notification returned HTTP 202, and authenticated `tools/list` returned HTTP 200 with nine read-only tools, including `get_status`, `list_loyalty_accounts` and `get_travel_timeline`. The returned responses used server-sent events (the `data:` lines in the example), not a plain JSON body. The exact number of tools may change with future releases or configuration.
+
+Do not use this synthetic test key or temporary directory for production. Keep the real bridge key in a restricted file readable by the service user and supply it with `--apiKeyFile`. Keep the listener on loopback, reach it through a reviewed authenticated tunnel or reverse proxy, and configure the client to send the required bearer token (or `X-API-Key`). Disable demo mode only for the live-service deployment, use `AW_READ_ONLY=true`, configure the separate AwardWallet credential as described in the README, and avoid logging request/response bodies (for Supergateway, consider `--logLevel none`). Verify an authenticated MCP initialization and tool-list request through the actual client endpoint; a generic HTTP 200 or active systemd unit is not proof of MCP readiness.
+
+### AwardWallet outbound-IP restrictions (if configured)
+
+Check the [AwardWallet Business API settings](https://business.awardwallet.com/profile/api). If your account restricts API access to allowed IP addresses, authorize the deployment host's stable public outbound/egress IP (including any NAT or proxy), rather than its loopback/private address or your workstation's IP. This is distinct from inbound authentication at the bridge. Confirm account-specific restrictions with AwardWallet if needed; an IP allowlist is not established here as a universal requirement. Never widen inbound exposure to fix outbound API authentication.
 
 ## systemd operational checklist
 
-A systemd unit for the bridge should generally:
+Run the bridge as a dedicated unprivileged User and Group, with an explicit WorkingDirectory, absolute executable paths and Restart=on-failure. Load the AwardWallet and bridge secrets from restricted files or systemd credentials. Set AW_READ_ONLY=true, keep diagnostic output separate from the stdio protocol and avoid logging secrets or request bodies.
 
-- use a dedicated User and Group;
-- set an explicit WorkingDirectory;
-- use absolute paths for Node.js, the bridge executable, and the built server;
-- load secrets from a root-owned file with restrictive permissions or a systemd credential;
-- set AW_READ_ONLY=true unless writes are explicitly needed;
-- use Restart=on-failure with a modest RestartSec;
-- send diagnostics to stderr/journald and preserve stdout for the MCP protocol;
-- avoid logging environment variables, credentials, request bodies, or authorization headers.
-
-Example hardening settings to evaluate (test them with the chosen bridge and credential-storage approach before enabling them):
-
-```ini
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectKernelTunables=true
-ProtectKernelModules=true
-ProtectControlGroups=true
-RestrictSUIDSGID=true
-LockPersonality=true
-```
-
-Do not copy a unit file blindly: the correct writable paths, home-directory access, credential mechanism, and network restrictions depend on where the application stores its settings and how the bridge is configured.
+Evaluate hardening (for example, NoNewPrivileges, PrivateTmp and ProtectSystem) with the chosen credential-storage mechanism and writable settings paths. Test restrictions before enabling them. Do not copy a generic unit file blindly.
 
 ## Upgrade and recovery
 
@@ -94,7 +156,7 @@ Do not copy a unit file blindly: the correct writable paths, home-directory acce
 
 - Service is active but the client cannot connect: verify the bridge listener, bind address, firewall or tunnel, and authentication separately.
 - HTTP responds but MCP initialization fails: verify the selected transport and the bridge's stdio child process. HTTP status alone is not an MCP health check.
-- No accounts are returned: run the CLI status command as the same service user and confirm the AwardWallet Business account has approved access to the intended loyalty accounts.
+- No accounts are returned: run the CLI status command as the same service user; confirm approved access, and check any configured outbound-IP restrictions in the Business API settings.
 - Credentials work interactively but not in systemd: systemd does not inherit your interactive shell environment or desktop keyring. Configure AW_API_KEY_FILE or a supported service credential explicitly, with restrictive file permissions.
 - The secure-input link cannot be opened remotely: keep its listener local and use the documented authenticated tunnel approach; do not solve this by binding the secret-entry page to all interfaces.
 
