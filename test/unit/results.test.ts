@@ -83,7 +83,7 @@ describe("summarizeAccount", () => {
   it("handles non-string values returned by the Account Access API", () => {
     const account = JSON.parse(JSON.stringify({
       accountId: 1, code: "example", displayName: "Example", kind: "Hotels", login: 123456, balance: "100", balanceRaw: 100, owner: "Example", errorCode: 1,
-      expirationDate: "2027-01-31",
+      expirationDate: "2027-01-31", lastDetectedChange: false,
       properties: [
         { name: "Expiring balance", value: 0, kind: 6 },
         { name: "Flag", value: false },
@@ -96,6 +96,7 @@ describe("summarizeAccount", () => {
       expiringBalance: "0",
       expirations: [{ date: "2027-01-31", what: "points/miles", amount: "0" }],
     });
+    expect(summarizeAccount(account, holder)).not.toHaveProperty("lastChange");
     account.properties.push({ name: "Account number", value: 42, kind: 1 });
     expect(summarizeAccount(account, holder).accountNumber).toBe("42");
     account.properties[3].value = "00042";
