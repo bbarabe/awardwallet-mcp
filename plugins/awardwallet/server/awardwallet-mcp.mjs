@@ -28671,7 +28671,7 @@ var PROVIDER_KINDS = {
   8: "Dining",
   9: "Survey"
 };
-var present = (value) => value && value !== "n/a" && value.trim() !== "" ? value : void 0;
+var present = (value) => value === "n/a" ? void 0 : str(value);
 function localDate(date5 = /* @__PURE__ */ new Date()) {
   const pad = (n) => String(n).padStart(2, "0");
   return `${date5.getFullYear()}-${pad(date5.getMonth() + 1)}-${pad(date5.getDate())}`;
@@ -39905,7 +39905,7 @@ function registerSetupTools(server, ctx) {
 }
 
 // src/server.ts
-var VERSION = "0.2.0";
+var VERSION = "0.2.1";
 var INSTRUCTIONS = `AwardWallet tracks loyalty programs (airline miles, hotel points, credit-card rewards) and travel reservations for the people connected to an AwardWallet Business account.
 Balances are AwardWallet's last successful update of each account (see lastUpdated), not live checks.
 list_loyalty_accounts answers most balance, elite status and expiration questions; get_loyalty_account adds one account's properties and transaction history; get_travel_timeline covers trips.
