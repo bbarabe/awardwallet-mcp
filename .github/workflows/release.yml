@@ -54,3 +54,10 @@ jobs:
           git add -A
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m "AwardWallet plugin $GITHUB_REF_NAME"
           git push origin plugin
+      # Claude re-reads the plugin only when main changes, and the plugin branch is updated after main.
+      - name: Push an empty commit to main so Claude picks up the new plugin
+        run: |
+          git fetch --depth=1 origin main
+          git switch --detach FETCH_HEAD
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --allow-empty -m "Published plugin $GITHUB_REF_NAME"
+          git push origin HEAD:main
